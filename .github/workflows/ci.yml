@@ -115,7 +115,12 @@ jobs:
       - name: Démarrage et /ready
         run: |
           # La clé est générée ici et n'existe que le temps du job : rien à stocker.
-          echo "CI_API_KEY=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
+          cle=$(openssl rand -hex 32)
+          # ::add-mask:: AVANT de l'écrire dans GITHUB_ENV : sinon Actions imprime la valeur
+          # dans le groupe « Environment » de l'étape suivante, et le journal du job est
+          # public. Trouvé en relisant le journal de la CI, pas en écrivant le workflow.
+          echo "::add-mask::$cle"
+          echo "CI_API_KEY=$cle" >> "$GITHUB_ENV"
       - name: Démarrage, /ready, puis 401 / 200 sur /v1/predict
         run: |
           docker run -d --name api -p 8000:8000 -e API_KEY="$CI_API_KEY" velov-api:ci-${{ github.sha }}

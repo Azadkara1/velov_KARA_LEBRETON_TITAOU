@@ -151,6 +151,21 @@ Le point le plus intéressant : **la CI vérifie les 401/200 sur l'image constru
 seulement en test unitaire. Un test pytest peut passer alors que l'image refuse de démarrer
 — c'est déjà arrivé sur ce projet au TP4 (pandera absent de `requirements.txt`).
 
+Sortie réelle du job `image` :
+
+```
+sans clé : 401 | mauvaise clé : 401 | bonne clé : 200
+OK : 401 / 401 / 200, et rien dans les couches de l'image
+```
+
+**Un défaut trouvé en relisant le journal de cette CI, et corrigé.** La clé jetable générée
+par le job apparaissait en clair dans le journal public de l'exécution (groupe
+« Environment » de l'étape suivante), parce qu'une valeur écrite dans `GITHUB_ENV` y est
+affichée. Elle est sans valeur — elle meurt avec le job — mais c'est exactement l'erreur que
+ce TP enseigne, dans le fichier qui est censé la détecter. Corrigé par `::add-mask::` posé
+**avant** l'écriture dans `GITHUB_ENV`. Il a fallu lire le journal pour le voir : écrire le
+workflow ne suffisait pas.
+
 ## 4. Ce qui reste à faire en séance
 
 ```bash
