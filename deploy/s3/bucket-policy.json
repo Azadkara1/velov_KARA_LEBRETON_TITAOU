@@ -1,0 +1,26 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "RefuserToutCeQuiNestPasEnTLS",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:*",
+      "Resource": [
+        "arn:aws:s3:::velov-models-${B}",
+        "arn:aws:s3:::velov-models-${B}/*"
+      ],
+      "Condition": { "Bool": { "aws:SecureTransport": "false" } }
+    },
+    {
+      "Sid": "LectureReserveeAuRoleDeTacheEtAuComptePropietaire",
+      "Effect": "Deny",
+      "Principal": "*",
+      "NotAction": ["s3:GetBucketLocation", "s3:ListBucket"],
+      "Resource": "arn:aws:s3:::velov-models-${B}/*",
+      "Condition": {
+        "StringNotEquals": { "aws:PrincipalAccount": "${ACCOUNT}" }
+      }
+    }
+  ]
+}

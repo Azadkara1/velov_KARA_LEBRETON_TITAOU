@@ -24,11 +24,12 @@ from pathlib import Path
 
 import joblib
 import pandas as pd
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 
 from velov.api import db
 from velov.api.model_source import resolve_model_dir
 from velov.api.schemas import PredictionRequest, PredictionResponse
+from velov.api.security import require_key
 from velov.features import FEATURES, add_features
 from velov.train import METADATA_FILENAME, sha256_of
 
@@ -116,7 +117,8 @@ def model_info() -> dict:
     return STATE["metadata"]
 
 
-@app.post("/v1/predict", response_model=PredictionResponse)
+# S8 : route métier -> clé exigée. /health et /ready restent libres (sondes de l'orchestrateur).
+@app.post("/v1/predict", response_model=PredictionResponse, dependencies=[Depends(require_key)])
 def predict(request: PredictionRequest) -> PredictionResponse:
     if STATE["model"] is None:
         raise HTTPException(status_code=503, detail="Modèle non chargé")

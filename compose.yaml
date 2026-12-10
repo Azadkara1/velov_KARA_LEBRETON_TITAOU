@@ -4,6 +4,9 @@ services:
     ports: ["8000:8000"]
     environment:
       MODEL_DIR: /app/models
+      # S8 : la clé vient de .env (jamais versionné) et n'entre jamais dans l'image.
+      # `:?` fait échouer le démarrage si elle manque, plutôt que de servir sans clé.
+      API_KEY: ${API_KEY:?}
       DATABASE_URL: >-
         postgresql://velov:${POSTGRES_PASSWORD:?}@db:5432/velov
     depends_on:

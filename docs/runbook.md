@@ -49,6 +49,80 @@ Certificat : `./scripts/make_cert.sh <ip-de-la-vm>` sur la VM, valable 90 jours.
 | Le conteneur redémarre en boucle | | | |
 | Latence élevée | trafic proche ou au-delà de la capacité (section 8) | `docker stats --no-stream` : API proche de 100 % d'un cœur ; débit du moment comparé à la capacité | appliquer la section 8, « Près du plafond » |
 
+### Incident : clé d'API divulguée (S8)
+
+> Déclencheur : la clé apparaît dans une capture d'écran, un message, un commit, un ticket,
+> un journal de CI — ou simplement « on ne sait plus qui l'a ». **Le doute suffit.** Une clé
+> dont on n'est pas sûr est une clé compromise.
+
+**Symptôme.** Trafic inattendu sur `/v1/predict`, ou la clé retrouvée quelque part où elle
+n'aurait pas dû être. En l'absence de métrique par clé (limite assumée, ADR-0004), c'est
+souvent la découverte qui déclenche, pas une alerte.
+
+**Diagnostic — 2 minutes.**
+
+```bash
+gitleaks git -v                        # la clé est-elle dans l'historique du dépôt ?
+git log -S '<les 8 premiers caractères>' --oneline --all
+docker history --no-trunc $IMG | grep -i api_key     # est-elle dans une couche d'image ?
+aws ecs describe-task-definition --task-definition velov-api-$B \
+    --query 'taskDefinition.containerDefinitions[0].environment'   # doit être sans API_KEY
+```
+
+**Action — faire la rotation D'ABORD, enquêter ensuite.**
+
+```bash
+. deploy/env.sh
+
+# 1. nouvelle valeur (l'ancienne reste lisible le temps du redéploiement : voir ci-dessous)
+aws secretsmanager put-secret-value --secret-id velov/$B/api-key \
+    --secret-string "$(openssl rand -hex 32)"
+
+# 2. la tâche relit le secret au démarrage : il FAUT un nouveau déploiement
+aws ecs update-service --cluster velov-$B --service api --force-new-deployment
+aws ecs wait services-stable --cluster velov-$B --services api
+
+# 3. sur la VM : nouvelle valeur dans .env, puis redémarrage du seul service api
+#    (ne pas relancer la base : les prédictions journalisées n'ont pas à être perdues)
+docker compose up -d --force-recreate api
+
+# 4. redonner la nouvelle clé aux appelants légitimes, un par un
+```
+
+**Vérification — la rotation n'est finie que quand l'ancienne clé est refusée.**
+
+```bash
+export IP=$(./scripts/task_ip.sh)
+P='{"station_id":3,"timestamp":"2026-10-06T08:00:00+02:00","capacity":20,
+    "bikes_available":12,"temperature":14.5,"is_raining":false}'
+curl -s -o /dev/null -w 'ancienne : %{http_code}\n' -X POST http://$IP:8000/v1/predict \
+     -H 'Content-Type: application/json' -H "X-API-Key: $ANCIENNE" -d "$P"   # attendu 401
+curl -s -o /dev/null -w 'nouvelle : %{http_code}\n' -X POST http://$IP:8000/v1/predict \
+     -H 'Content-Type: application/json' -H "X-API-Key: $NOUVELLE" -d "$P"   # attendu 200
+```
+
+**Pendant combien de temps l'ancienne clé marche-t-elle encore ?** Entre l'étape 1 et la fin
+de l'étape 2 : le temps qu'ECS démarre une nouvelle tâche, la déclare saine et draine
+l'ancienne. **Mesuré en séance : `<à chronométrer>` ; attendu de l'ordre de 2 à 4 minutes**
+(démarrage du conteneur + téléchargement du modèle depuis S3 + `startPeriod` de 60 s). Si ce
+délai est inacceptable, il faut une liste de clés valides plutôt qu'une clé unique — c'est
+une limite de l'ADR-0004, pas un réglage.
+
+**Si c'est une clé AWS (et non la clé d'API) qui a fuité**, l'ordre change : désactiver la
+clé dans IAM **avant** tout le reste (`aws iam update-access-key --status Inactive`), puis
+en créer une nouvelle, puis supprimer l'ancienne. Une clé AWS compromise donne accès au
+compte entier, pas à une seule route.
+
+**Escalade.** Si la clé a servi à autre chose que des prédictions (objets inattendus dans le
+bucket, appels depuis une adresse inconnue dans les journaux `/velov/$B`) : prévenir
+l'enseignant, et ne rien supprimer avant — les journaux sont la seule trace, et leur
+rétention est de 7 jours.
+
+**Après coup, obligatoire.** Si la clé est passée par git : elle reste dans l'historique
+même après correction du dernier commit. La rotation est la seule réponse ; réécrire
+l'historique ne suffit pas (les forks et les caches de GitHub gardent l'ancien objet).
+Ajouter l'empreinte à `.gitleaksignore` **seulement** si c'est un faux positif avéré.
+
 ## 5. Déployer une nouvelle version du modèle
 1.
 2.

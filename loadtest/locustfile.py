@@ -27,6 +27,17 @@ N_STATIONS = int(os.getenv("VELOV_STATIONS", "20"))
 if N_STATIONS < 1:
     raise ValueError("VELOV_STATIONS doit être >= 1")
 
+# S8 : /v1/predict exige X-API-Key. Sans elle, Locust mesurerait un service qui renvoie
+# 100 % de 401 — un p95 superbe et parfaitement faux. On échoue tout de suite, bruyamment.
+API_KEY = os.environ.get("VELOV_API_KEY")
+if not API_KEY:
+    raise RuntimeError(
+        "VELOV_API_KEY n'est pas défini.\n"
+        "  en local : export VELOV_API_KEY=$(grep ^API_KEY= .env | cut -d= -f2-)\n"
+        "  cloud    : export VELOV_API_KEY=$(aws secretsmanager get-secret-value "
+        "--secret-id velov/$B/api-key --query SecretString --output text)"
+    )
+
 # Une capacité fixe par station, comme dans la réalité (tirée une fois, graine fixe).
 _rng = random.Random(42)
 CAPACITY = {sid: _rng.randint(15, 40) for sid in range(1, N_STATIONS + 1)}
@@ -54,7 +65,7 @@ class AppUser(HttpUser):
     @task(10)
     def predict(self) -> None:
         # Toute réponse >= 400 compte comme un échec dans les statistiques de Locust.
-        self.client.post("/v1/predict", json=random_payload(), name="/v1/predict")
+        self.client.post("/v1/predict", json=random_payload(), name="/v1/predict", headers={"X-API-Key": API_KEY})
 
     @task(1)
     def health(self) -> None:

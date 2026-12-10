@@ -588,6 +588,91 @@ aws ecs update-service --cluster velov-$B --service api --desired-count 0
 aws ecs describe-services --cluster velov-$B --services api --query 'services[0].runningCount'
 ```
 
+## Sécuriser puis éteindre (S8)
+
+### L'API refuse les inconnus
+
+`src/velov/api/security.py` ajoute une dépendance FastAPI sur les **routes métier
+seulement** : `/v1/predict` exige l'en-tête `X-API-Key`, `/health` et `/ready` restent
+libres — ce sont les sondes du HEALTHCHECK Docker, du `healthCheck` ECS et de Prometheus.
+Les protéger ferait tuer la tâche en boucle par l'orchestrateur lui-même.
+
+```bash
+# en local
+export API_KEY=$(openssl rand -hex 32)       # puis dans .env pour Compose
+uvicorn velov.api.main:app --port 8000
+
+curl -s -o /dev/null -w '%{http_code}\n' -XPOST localhost:8000/v1/predict \
+     -H 'Content-Type: application/json' -d @- <<< "$PAYLOAD"                      # 401
+curl -s -o /dev/null -w '%{http_code}\n' -XPOST localhost:8000/v1/predict \
+     -H "X-API-Key: $API_KEY" -H 'Content-Type: application/json' -d @- <<< "$PAYLOAD"  # 200
+curl -s -o /dev/null -w '%{http_code}\n' localhost:8000/ready                     # 200, sans clé
+```
+
+Trois choix qui tiennent le reste : `secrets.compare_digest` plutôt que `==` (une
+comparaison qui s'arrête au premier caractère différent laisse deviner la clé par le temps
+de réponse) ; le **même** code et le **même** message pour « clé absente » et « clé
+fausse » ; et `os.environ["API_KEY"]` qui lève plutôt qu'une valeur par défaut — une API
+qui démarre sans clé et sert tout le monde est pire qu'une API qui refuse de servir.
+
+Les trois cas sont des tests pytest (`tests/test_security.py`) **et** sont rejoués par la CI
+sur l'image réelle, pas seulement en test unitaire (job `image`).
+
+### La clé dans Secrets Manager, jamais dans le dépôt
+
+```bash
+. deploy/env.sh
+deploy/06_secret.sh     # crée le secret, autorise le SEUL rôle d'exécution, redéploie, vérifie 401/200
+deploy/07_harden.sh     # prouve le rôle de tâche par un refus, verrouille le bucket
+```
+
+- La définition de tâche ne porte qu'un **ARN** (`"secrets": [{"name": "API_KEY",
+  "valueFrom": "<arn>"}]`). Une révision ECS est **immuable** : une clé écrite dans
+  `environment` y resterait pour toujours, lisible par quiconque a `ecs:DescribeTaskDefinition`.
+- C'est le rôle d'**exécution** qui lit le secret, pas le rôle de **tâche** : l'agent ECS
+  résout `valueFrom` *avant* de démarrer le conteneur. Si le code était compromis, il ne
+  pourrait pas relire la clé.
+- Le bucket est verrouillé : accès public bloqué aux quatre niveaux, versioning, chiffrement
+  SSE-S3 par défaut, et une politique qui **refuse** tout ce qui n'est pas en TLS.
+
+Chaque permission se vérifie **par un refus**, pas par une relecture :
+
+```bash
+aws iam simulate-principal-policy --policy-source-arn $TASK_ROLE_ARN \
+    --action-names s3:PutObject --resource-arns arn:aws:s3:::velov-models-$B/models/x
+# attendu : allowed (GetObject), implicitDeny (PutObject), implicitDeny (DeleteObject)
+```
+
+### Teardown : l'ordre compte, et la vérification se fait par les tags
+
+```bash
+. deploy/env.sh
+./scripts/teardown.sh                 # sept étapes, dans l'ordre, avec confirmation
+./scripts/verify_teardown.sh          # deux listes vides, + les secrets en attente de suppression
+```
+
+Les pièges que les scripts traitent, et qui valent d'être connus :
+
+| Étape | Le piège |
+|---|---|
+| Service | `delete-service` échoue si les tâches ne sont pas encore arrêtées : d'où `desired-count 0` **puis** `wait services-stable` |
+| Cluster | refusé tant qu'un service y existe |
+| ECR | sans `--force`, refusé s'il reste des images |
+| S3 | **le versioning a été activé** : `aws s3 rb --force` crée des marqueurs de suppression et laisse les versions, `delete-bucket` échoue ensuite avec `BucketNotEmpty`. `scripts/purge_bucket.py` supprime versions **et** marqueurs |
+| Secret | sans `--force-delete-without-recovery`, il reste 7 jours — facturé, et invisible d'un `list-secrets` par défaut |
+| Groupe de sécurité | reste pris quelques minutes après l'arrêt de la tâche, le temps que son interface réseau disparaisse : le script réessaie au lieu d'abandonner |
+| Rôles IAM | un rôle qui porte encore des politiques ne se supprime pas : détacher les managées **et** supprimer les inline |
+| Vérification | l'API de tags est **régionale**, IAM est **global** : deux commandes, et `--region` pour chaque région utilisée |
+
+La preuve se remplit dans [docs/teardown.md](docs/teardown.md) **pendant** la séance (les
+sorties de l'étape 0 ne sont plus obtenables après), avec la capture `docs/teardown.png`.
+L'alerte de budget, elle, reste en place : elle ne coûte rien et surveille l'oubli.
+
+Décisions et limites assumées : [docs/adr/0004-securite.md](docs/adr/0004-securite.md).
+Incident « clé divulguée » : [docs/runbook.md](docs/runbook.md), section 4.
+Audit d'une sécurisation écrite par une IA : [docs/audit_tp8.md](docs/audit_tp8.md).
+Exigences : EX-23, EX-24, EX-25.
+
 ## Structure
 
 ```
@@ -602,11 +687,13 @@ src/velov/
   tracking.py      trace un run dans MLflow, enregistre le modèle (alias challenger)
   registry.py      règle de promotion challenger -> champion
   api/model_source.py  d'où vient le paquet du modèle : S3 (MODEL_URI), chemin local, ou MODEL_DIR
+  api/security.py      clé d'API sur les routes métier (X-API-Key), sondes laissées libres
 deploy/            déploiement AWS (S7) : scripts 00 à 05, gabarits ecs/ et s3/, env.sh.example
 scripts/render.py  rend les gabarits ${VAR} ; échoue si une variable manque
 scripts/task_ip.sh adresse publique de la tâche Fargate en cours
+scripts/teardown.sh + verify_teardown.sh + purge_bucket.py   suppression (S8) et sa vérification par les tags
 compose.mlflow.yaml + docker/mlflow.Dockerfile   serveur MLflow (base partagée + volume d'artefacts)
-.github/workflows/ci.yml               lint, tests, gitleaks
+.github/workflows/ci.yml               lint, tests, secrets (gitleaks), audit des dépendances, image + 401/200
 dbt/velov/         modèles dbt silver et gold, tests, contrat enforced
 tests/             pytest (features, API)
 docs/              templates : model card, runbook, ADR
@@ -629,3 +716,13 @@ outil utilisé, ce que vous lui avez demandé, ce que vous avez vérifié ou cor
 | **Ce qui a été vérifié ici** | `ruff check` / `ruff format` propres, suite pytest complète au vert (dont 10 nouveaux tests sur `velov.api.model_source`), API démarrée avec `MODEL_URI` pointant un paquet local — `/ready` 200, `/v1/model` et une prédiction corrects —, JSON des trois gabarits rendus et validés, syntaxe de tous les scripts shell contrôlée (`bash -n`). |
 | **Ce qui a été corrigé après coup** | Un `${IMG:?...}` contenant une apostrophe cassait l'analyse du script par bash ; `envsubst` remplacé par `scripts/render.py` (absent de macOS sans gettext et de Git Bash, et silencieux sur une variable manquante) ; les clés d'exemple du document d'audit remplacées par des marqueurs, sans quoi le job `secrets` de la CI échouait. |
 | **Ce qui n'a PAS pu être vérifié par l'outil** | Tout ce qui demande le compte AWS : création réelle des ressources, `/ready` sur l'IP de la tâche, mesure Locust du service cloud, montant du Pricing Calculator. Ces points sont à exécuter en séance ; les emplacements correspondants de `docs/couts.md` sont marqués `<mesuré en séance>` et n'ont pas été remplis par une estimation. |
+
+### Déclaration pour le TP8 (mode IA déclarée)
+
+| | |
+|---|---|
+| **Outil** | Claude (Claude Code), décembre 2026. |
+| **Ce qu'on lui a demandé** | Produire les livrables du TP8 : `security.py` et ses tests, injection de la clé par Secrets Manager, verrouillage du bucket, scripts de teardown et de vérification, ADR-0004, entrée de runbook « clé divulguée », section Données de la model card, audit d'une sécurisation écrite par une IA. |
+| **Ce qui a été vérifié ici** | 53 tests au vert dont 10 sur la sécurité (401 sans clé, 401 avec une mauvaise clé, 200 avec la bonne, sondes libres, 500 si `API_KEY` manque, insensibilité à la casse de l'en-tête, non-régression sur `compare_digest`) ; `ruff check` / `ruff format` propres ; JSON des gabarits rendus et validés ; syntaxe de tous les scripts shell (`bash -n`) ; workflow CI relu comme YAML. |
+| **Ce qui a été corrigé après coup** | Les premiers tests passaient `headers={"X-API-Key": None}` pour simuler l'absence de clé — httpx refuse `None` : il a fallu une fixture `anon_client` sans en-tête par défaut. Le rendu de `taskdef.json` exigeait `SECRET_ARN` dès l'étape 3 du TP7 : `06_secret.sh` crée désormais le secret puis réutilise `03`/`04`, qui sont idempotents, plutôt que de dupliquer la définition de tâche. |
+| **Ce qui n'a PAS pu être vérifié par l'outil** | Tout ce qui demande le compte AWS : création du secret, injection réelle dans la tâche, `simulate-principal-policy`, refus en HTTP sur le bucket, teardown et capture Tag Editor. `docs/teardown.md` est le bordereau à remplir en séance ; aucune de ses cases n'a été pré-remplie. |

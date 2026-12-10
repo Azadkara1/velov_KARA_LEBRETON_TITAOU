@@ -12,6 +12,8 @@ cd "$(dirname "$0")/.."
 # shellcheck source=/dev/null
 . deploy/env.sh
 : "${IMG:?IMG non défini : lancer deploy/01_ecr.sh en premier}"
+# S8 : la définition de tâche référence maintenant l'ARN du secret (jamais sa valeur).
+: "${SECRET_ARN:?SECRET_ARN non défini : lancer deploy/06_secret.sh en premier (S8)}"
 
 create_role() {  # $1 = nom du rôle
   aws iam get-role --role-name "$1" >/dev/null 2>&1 || \

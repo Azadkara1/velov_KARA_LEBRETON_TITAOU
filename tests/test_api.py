@@ -31,7 +31,8 @@ def test_health_ok_and_ready_503_without_model(tmp_path, monkeypatch):
     from velov.api.main import app
 
     monkeypatch.setenv("MODEL_DIR", str(tmp_path))  # dossier vide : pas de modèle
-    with TestClient(app) as c:
+    monkeypatch.delenv("MODEL_URI", raising=False)
+    with TestClient(app) as c:  # /health et /ready ne demandent pas de clé : c'est le point
         assert c.get("/health").status_code == 200
         assert c.get("/ready").status_code == 503
 

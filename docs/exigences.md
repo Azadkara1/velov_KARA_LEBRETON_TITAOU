@@ -30,6 +30,9 @@ qui dit oui ou non.
 | EX-20 | L'état du service est lisible sans ouvrir un terminal sur la machine | Tableau Grafana : trafic, erreurs, latence, saturation (S6) ; dans le cloud : journaux `/velov/<binôme>` avec rétention explicite | S6, S7 |
 | EX-21 | Une dérive des données ou des prédictions déclenche une alerte, pas une découverte tardive | Règles Prometheus (S6) et rapport de rejeu Evidently | S6 |
 | EX-22 | Le service tourne dans le cloud avec un coût estimé, mesuré et décidé par écrit | `docs/couts.md` : tarifs, hypothèses nommées, trois niveaux de trafic, mesure Locust du service réel face à la VM ; `docs/adr/0003-deploiement-cloud.md` : Fargate retenu, Lambda et batch écartés, ce qui ferait changer d'avis | S7 |
+| EX-23 | Aucun appelant non authentifié n'obtient de prédiction | `X-API-Key` exigée sur `/v1/predict` (`src/velov/api/security.py`) ; `tests/test_security.py` couvre sans clé / mauvaise clé / bonne clé, et le job `image` de la CI rejoue les trois cas sur l'image réelle ; `/health` et `/ready` restent libres pour les sondes | S8 |
+| EX-24 | Aucun secret ne vit dans le dépôt, dans l'image ni dans une définition de tâche | Job `secrets` de la CI : gitleaks sur tout l'historique + refus d'un fichier de secret suivi par git ; `docker history` sans trace de la clé (vérifié en CI) ; la définition de tâche ne porte qu'un ARN (`"secrets"`), jamais de valeur dans `environment` | S8 |
+| EX-25 | Chaque permission accordée est prouvée par un refus, et le compte est rendu vide | `aws iam simulate-principal-policy` sur le rôle de tâche : `allowed, implicitDeny, implicitDeny` (`deploy/07_harden.sh`, sorties dans `docs/teardown.md`) ; bucket sans accès public, chiffré, refusant le non-TLS ; `scripts/verify_teardown.sh` : deux listes vides par région et capture `docs/teardown.png` | S8 |
 
 ## Conventions associées
 
