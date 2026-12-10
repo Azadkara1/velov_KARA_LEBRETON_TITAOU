@@ -9,3 +9,6 @@ pandas==3.0.2
 numpy==2.4.6
 joblib==1.5.3
 psycopg[binary,pool]==3.2.3
+# S7 : la tâche Fargate lit le paquet du modèle sur S3 (velov.api.model_source).
+# Les identifiants viennent du rôle IAM de la tâche, jamais d'une clé dans l'image.
+boto3==1.44.22

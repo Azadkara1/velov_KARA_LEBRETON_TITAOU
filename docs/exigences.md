@@ -26,6 +26,10 @@ qui dit oui ou non.
 | EX-16 | L'API a un SLO de latence écrit, vérifié par un test de charge | SLO et capacité mesurée dans le runbook ; tableau des paliers Locust et courbe de saturation dans le README, avec machine et protocole | S5 |
 | EX-17 | Une optimisation du modèle n'est servie qu'avec son triplet mesuré | Écart de prédiction ou précision, taille et latence avant et après, dans un ADR | S5 |
 | EX-18 | Le remplacement du modèle suit une stratégie et des critères de retour arrière écrits d'avance | Section du runbook : stratégie, signaux, seuils, commande de retour arrière | S5 |
+| EX-19 | L'API n'est jamais exposée en clair hors de la machine qui la sert | Sur la VM : seul le proxy écoute vers l'extérieur, en HTTPS (S6) ; dans le cloud : groupe de sécurité ouvert à la seule adresse du poste, limite assumée dans l'ADR-0003 | S6, S7 |
+| EX-20 | L'état du service est lisible sans ouvrir un terminal sur la machine | Tableau Grafana : trafic, erreurs, latence, saturation (S6) ; dans le cloud : journaux `/velov/<binôme>` avec rétention explicite | S6, S7 |
+| EX-21 | Une dérive des données ou des prédictions déclenche une alerte, pas une découverte tardive | Règles Prometheus (S6) et rapport de rejeu Evidently | S6 |
+| EX-22 | Le service tourne dans le cloud avec un coût estimé, mesuré et décidé par écrit | `docs/couts.md` : tarifs, hypothèses nommées, trois niveaux de trafic, mesure Locust du service réel face à la VM ; `docs/adr/0003-deploiement-cloud.md` : Fargate retenu, Lambda et batch écartés, ce qui ferait changer d'avis | S7 |
 
 ## Conventions associées
 

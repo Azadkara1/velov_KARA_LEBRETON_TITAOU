@@ -27,6 +27,7 @@ import pandas as pd
 from fastapi import FastAPI, HTTPException, Request
 
 from velov.api import db
+from velov.api.model_source import resolve_model_dir
 from velov.api.schemas import PredictionRequest, PredictionResponse
 from velov.features import FEATURES, add_features
 from velov.train import METADATA_FILENAME, sha256_of
@@ -52,12 +53,16 @@ def load_model(model_dir: Path) -> tuple[object, dict]:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Fourni : exécuté une fois au démarrage (avant yield) et à l'arrêt (après yield)."""
-    model_dir = Path(os.getenv("MODEL_DIR", "models"))
+    # S7 : le paquet peut venir de S3 (MODEL_URI) et non plus seulement de l'image (MODEL_DIR).
+    # Le téléchargement est DANS le try : un bucket injoignable ou un droit manquant doit donner
+    # un /ready en 503 avec la cause dans les logs (EX-02, EX-07), pas une tâche qui boucle.
+    source = os.getenv("MODEL_URI") or os.getenv("MODEL_DIR", "models")
     try:
+        model_dir = resolve_model_dir()
         STATE["model"], STATE["metadata"] = load_model(model_dir)
-        logger.info("Modèle %s chargé", STATE["metadata"]["model_version"])
+        logger.info("Modèle %s chargé depuis %s", STATE["metadata"]["model_version"], source)
     except Exception:
-        logger.exception("Échec du chargement du modèle depuis %s", model_dir)
+        logger.exception("Échec du chargement du modèle depuis %s", source)
 
     database_url = os.getenv("DATABASE_URL")
     if database_url:

@@ -532,6 +532,62 @@ pip install -r requirements-monitoring.txt
 python -m velov.replay --url https://192.168.1.2xx --cacert certs/velov.crt --scenario normal
 ```
 
+## Déploiement sur AWS (S7)
+
+La **même image** que sur la VM, un **modèle lu sur S3** au démarrage, une **tâche Fargate**
+joignable depuis la seule adresse du poste. Rien n'est écrit en dur : tout passe par
+`deploy/env.sh` (ignoré par git) et des gabarits rendus par `scripts/render.py`.
+
+```bash
+cp deploy/env.sh.example deploy/env.sh    # y mettre AWS_REGION, B (numéro de binôme)
+. deploy/env.sh
+
+deploy/00_check.sh        # CLI v2, identité IAM (pas root), env.sh ignoré par git, rappel budget
+deploy/01_ecr.sh          # dépôt ECR IMMUTABLE, build linux/amd64, image taguée par le commit court
+deploy/02_s3_model.sh     # bucket, paquet du champion sous models/$MODEL_VERSION/, test local
+deploy/03_iam_ecs.sh      # rôles exec + tâche, journaux (rétention 7 j), définition de tâche
+deploy/04_service.sh      # cluster, groupe de sécurité ouvert à votre /32, service à 1 tâche
+deploy/05_measure.sh      # Locust depuis le poste, résultats dans results/cloud_stats.csv
+```
+
+Export du champion, **sur la VM**, avant `02_s3_model.sh` :
+
+```bash
+python scripts/export_champion.py --out export/champion   # paquet + MLmodel + version du registre
+scp -r <vm>:~/velov-mlops/export/champion export/         # depuis le poste
+```
+
+Quelques décisions qui méritent d'être dites :
+
+- **Deux rôles IAM, pas un.** `velov-exec-<B>` sert à l'agent ECS *avant* le démarrage du
+  conteneur (tirer l'image, écrire les logs) ; `velov-task-<B>` sert au code *dans* le
+  conteneur et ne peut lire que `models/*` de notre bucket. Les confondre donnerait au code
+  applicatif le droit de tirer n'importe quelle image du compte.
+- **Un tag d'image = un commit.** Le dépôt ECR est `IMMUTABLE` : une deuxième poussée du
+  même tag est refusée. Pas de `latest`, qui ne dit pas quel code tourne.
+- **`scripts/render.py` plutôt que `envsubst`.** Même rôle, deux différences voulues :
+  une variable manquante fait échouer le rendu au lieu d'écrire une chaîne vide (une
+  politique IAM `arn:aws:s3:::velov-models-/models/*` serait acceptée par AWS et ne
+  protégerait rien), et python3 est présent partout, `envsubst` non (ni macOS sans
+  gettext, ni Git Bash).
+- **`MODEL_URI` plutôt qu'un modèle dans l'image.** `velov/api/model_source.py` accepte
+  `s3://bucket/prefixe`, un chemin local, ou rien (`MODEL_DIR`, comportement S1 à S6).
+  Changer de champion = déposer un paquet et redéployer, sans reconstruire l'image.
+- **L'IP publique change à chaque redéploiement** : `./scripts/task_ip.sh` la retrouve
+  (tâche → interface réseau → adresse), plutôt que de la noter quelque part.
+
+Coût, mesure et décision : [docs/couts.md](docs/couts.md) et
+[docs/adr/0003-deploiement-cloud.md](docs/adr/0003-deploiement-cloud.md) (EX-22).
+Audit d'une définition de tâche écrite par une IA : [docs/audit_tp7.md](docs/audit_tp7.md).
+
+**Avant de quitter la salle**, le service passe à zéro tâche sans être supprimé — il
+resservira au TP8 :
+
+```bash
+aws ecs update-service --cluster velov-$B --service api --desired-count 0
+aws ecs describe-services --cluster velov-$B --services api --query 'services[0].runningCount'
+```
+
 ## Structure
 
 ```
@@ -545,6 +601,10 @@ src/velov/
   contract.py      contrat de la table gold (Pandera), vérifié avant l'entraînement
   tracking.py      trace un run dans MLflow, enregistre le modèle (alias challenger)
   registry.py      règle de promotion challenger -> champion
+  api/model_source.py  d'où vient le paquet du modèle : S3 (MODEL_URI), chemin local, ou MODEL_DIR
+deploy/            déploiement AWS (S7) : scripts 00 à 05, gabarits ecs/ et s3/, env.sh.example
+scripts/render.py  rend les gabarits ${VAR} ; échoue si une variable manque
+scripts/task_ip.sh adresse publique de la tâche Fargate en cours
 compose.mlflow.yaml + docker/mlflow.Dockerfile   serveur MLflow (base partagée + volume d'artefacts)
 .github/workflows/ci.yml               lint, tests, gitleaks
 dbt/velov/         modèles dbt silver et gold, tests, contrat enforced
@@ -559,3 +619,13 @@ Chaque activité indique son mode : **sans IA**, **IA déclarée** ou **IA impos
 En mode IA déclarée, ajoutez dans la description de vos commits ou de votre rendu :
 outil utilisé, ce que vous lui avez demandé, ce que vous avez vérifié ou corrigé.
 
+
+### Déclaration pour le TP7 (mode IA déclarée)
+
+| | |
+|---|---|
+| **Outil** | Claude (Claude Code), décembre 2026. |
+| **Ce qu'on lui a demandé** | Produire les livrables du TP7 à partir du sujet : scripts de déploiement `deploy/00` à `05`, gabarits IAM / ECS, lecture du modèle depuis S3 dans l'API, `docs/couts.md`, ADR-0003, audit d'une définition de tâche. |
+| **Ce qui a été vérifié ici** | `ruff check` / `ruff format` propres, suite pytest complète au vert (dont 10 nouveaux tests sur `velov.api.model_source`), API démarrée avec `MODEL_URI` pointant un paquet local — `/ready` 200, `/v1/model` et une prédiction corrects —, JSON des trois gabarits rendus et validés, syntaxe de tous les scripts shell contrôlée (`bash -n`). |
+| **Ce qui a été corrigé après coup** | Un `${IMG:?...}` contenant une apostrophe cassait l'analyse du script par bash ; `envsubst` remplacé par `scripts/render.py` (absent de macOS sans gettext et de Git Bash, et silencieux sur une variable manquante) ; les clés d'exemple du document d'audit remplacées par des marqueurs, sans quoi le job `secrets` de la CI échouait. |
+| **Ce qui n'a PAS pu être vérifié par l'outil** | Tout ce qui demande le compte AWS : création réelle des ressources, `/ready` sur l'IP de la tâche, mesure Locust du service cloud, montant du Pricing Calculator. Ces points sont à exécuter en séance ; les emplacements correspondants de `docs/couts.md` sont marqués `<mesuré en séance>` et n'ont pas été remplis par une estimation. |

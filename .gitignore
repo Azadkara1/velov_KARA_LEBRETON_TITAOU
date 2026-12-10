@@ -27,3 +27,8 @@ results/**/*_exceptions.csv
 # Exploitation (S6) : la clé TLS ne quitte jamais la VM ; les rapports Evidently se régénèrent
 certs/
 reports/
+
+# S7 : identifiants de ressources AWS du binome (jamais versionne)
+deploy/env.sh
+# S7 : paquet du champion exporte depuis la VM avant depot sur S3
+export/
